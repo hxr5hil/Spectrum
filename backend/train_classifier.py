@@ -1,45 +1,60 @@
-"""
-Train high-precision, lightning-fast Ministry and Category Classifier
-Trained on 11,583 verified articles from models/Datasets/labelled.csv
-"""
-import os
+"""Evaluate the sector classifier, optionally refitting and exporting a model."""
+
+import argparse
+import re
+from pathlib import Path
+
+import joblib
 import pandas as pd
+from sklearn.dummy import DummyClassifier
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, classification_report, f1_score
+from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.pipeline import Pipeline
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import classification_report
-import joblib
 
-DATASET_PATH = os.path.join(os.path.dirname(__file__), "..", "models", "Datasets", "labelled.csv")
-MODEL_OUT_PATH = os.path.join(os.path.dirname(__file__), "ministry_model.joblib")
+DATASET = Path(__file__).resolve().parent.parent / "models/Datasets/labelled.csv"
+
 
 def main():
-    print(f"Loading dataset from: {DATASET_PATH}")
-    df = pd.read_csv(DATASET_PATH)
-    
-    # Clean nulls
-    df = df.dropna(subset=['Heading', 'Category'])
-    df['text'] = df['Heading'].astype(str) + " " + df['Body'].fillna("").astype(str).str.slice(0, 1000)
-    
-    X = df['text']
-    y = df['Category']
-    
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.15, random_state=42, stratify=y)
-    
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, help="Refit on all rows and save to this path")
+    args = parser.parse_args()
+
+    rows = pd.read_csv(DATASET).dropna(subset=["Heading", "Category"])
+    groups = rows["Heading"].map(lambda title: re.sub(r"\W+", " ", title.casefold()).strip())
+    rows = rows.loc[groups.ne("")].copy()
+    groups = groups.loc[rows.index]
+    text = rows["Heading"] + " " + rows["Body"].fillna("").str.slice(0, 1000)
+    labels = rows["Category"].str.strip()
+
+    splitter = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)
+    train, test = next(splitter.split(text, labels, groups))
+    if set(groups.iloc[train]) & set(groups.iloc[test]):
+        raise RuntimeError("The training and test splits share headlines.")
+
+    x_train, x_test = text.iloc[train], text.iloc[test]
+    y_train, y_test = labels.iloc[train], labels.iloc[test]
+    categories = sorted(labels.unique())
     pipeline = Pipeline([
-        ('tfidf', TfidfVectorizer(max_features=15000, stop_words='english', ngram_range=(1, 2))),
-        ('clf', LogisticRegression(max_iter=1000, C=2.0))
+        ("tfidf", TfidfVectorizer(max_features=15000, stop_words="english", ngram_range=(1, 2))),
+        ("clf", LogisticRegression(max_iter=1000, C=2.0)),
     ])
-    
-    print("Training model...")
-    pipeline.fit(X_train, y_train)
-    
-    acc = pipeline.score(X_test, y_test)
-    print(f"Model test accuracy: {acc:.4f}")
-    
-    joblib.dump(pipeline, MODEL_OUT_PATH)
-    print(f"Saved optimized classifier to: {MODEL_OUT_PATH}")
+
+    baseline = DummyClassifier(strategy="most_frequent").fit(x_train, y_train)
+    pipeline.fit(x_train, y_train)
+    prediction = pipeline.predict(x_test)
+    print(f"Dataset rows: {len(rows):,} | Train: {len(train):,} | Test: {len(test):,}")
+    for name, predictions in [("Majority baseline", baseline.predict(x_test)), ("TF-IDF + logistic regression", prediction)]:
+        macro_f1 = f1_score(y_test, predictions, labels=categories, average="macro", zero_division=0)
+        print(f"{name}: accuracy={accuracy_score(y_test, predictions):.4f}, macro-F1={macro_f1:.4f}")
+    print(classification_report(y_test, prediction, labels=categories, zero_division=0))
+
+    if args.output:
+        pipeline.fit(text, labels)
+        joblib.dump(pipeline, args.output)
+        print(f"Saved model trained on all {len(rows):,} rows to {args.output}")
+
 
 if __name__ == "__main__":
     main()
