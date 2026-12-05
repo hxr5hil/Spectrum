@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React from "react";
 import { 
   ShieldAlert, 
   BarChart3, 
@@ -30,16 +30,8 @@ export default function Navbar({
   setSelectedLanguage,
   criticalCount,
 }: NavbarProps) {
-  const [countdown, setCountdown] = useState(60);
   const lang = (selectedLanguage as SupportedLanguage) || "English";
   const t = TRANSLATIONS[lang] || TRANSLATIONS.English;
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCountdown((prev) => (prev > 1 ? prev - 1 : 60));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
 
   const navItems = [
     { id: "feed", label: t.tabNewsFeed, icon: Newspaper },
@@ -72,24 +64,18 @@ export default function Navbar({
           <span className="font-extrabold text-[#000000]">
             {t.topBanner}
           </span>
-          <span className="hidden md:inline-block text-[#888888]">•</span>
-          <span className="hidden md:inline-block text-[#333333] font-semibold">
-            {t.liveStream}
-          </span>
         </div>
 
         <div className="flex items-center space-x-3 sm:space-x-4">
-          <div className="flex items-center space-x-1.5 text-[#222222] font-semibold text-[13px]">
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin text-[#000000]" : "text-[#444444]"}`} />
-            <span>{t.syncIn} <strong className="text-[#000000] font-bold">{countdown}s</strong></span>
-          </div>
-
           <button
             onClick={onRefresh}
             disabled={refreshing}
             className="px-3.5 py-1 rounded-full bg-white hover:bg-[#EFEFEF] text-[#000000] transition text-[13px] font-bold border border-black/[0.12] shadow-sm"
           >
-            <span>{refreshing ? t.syncing : t.sync}</span>
+            <span className="inline-flex items-center gap-1.5">
+              <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              {refreshing ? t.syncing : t.sync}
+            </span>
           </button>
 
           <div className="flex items-center space-x-1.5 bg-white px-3 py-1 rounded-full border border-black/[0.12] shadow-sm">

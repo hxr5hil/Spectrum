@@ -8,6 +8,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   try {
     // Fetch live RSS feed from Indian Express
     const rssRes = await fetch('https://indianexpress.com/feed/', {
+      signal: AbortSignal.timeout(10000),
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
       },
@@ -34,7 +35,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const title = titleMatch ? titleMatch[1].trim() : '';
       const link = linkMatch ? linkMatch[1].trim() : '';
       let desc = descMatch ? descMatch[1].replace(/<[^>]+>/g, '').trim() : '';
-      const pubDate = pubDateMatch ? pubDateMatch[1].trim() : new Date().toLocaleDateString();
+      const pubDate = pubDateMatch ? pubDateMatch[1].trim() : '';
 
       if (title && link) {
         items.push({ title, link, description: desc || title, pubDate });
@@ -73,6 +74,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         scoreStr = '0.85 0.05 0.10';
       }
 
+      const publishedAt = Date.parse(item.pubDate);
+
       return {
         id: Date.now() + idx,
         Title: item.title,
@@ -88,7 +91,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         Severity: sentiment === 'negative' ? 'Critical' : 'Normal',
         Source: 'Indian Express Live',
         Language: 'English',
-        PublishedAt: new Date(item.pubDate).toISOString().split('T')[0] || 'Today',
+        PublishedAt: Number.isFinite(publishedAt) ? new Date(publishedAt).toISOString().slice(0, 10) : 'Unknown',
         ReadTime: '2 min',
       };
     });

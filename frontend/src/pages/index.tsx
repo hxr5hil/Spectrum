@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Head from "next/head";
 import Navbar from "../components/Navbar";
 import KPICards from "../components/KPICards";
@@ -166,12 +166,13 @@ export default function Home() {
   });
   const [alerts, setAlerts] = useState<ArticleItem[]>(INITIAL_NEWS.filter(n => n.Severity === "Critical"));
   const [videos, setVideos] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [briefStories, setBriefStories] = useState<ArticleItem[]>([]);
+  const [feedStatus, setFeedStatus] = useState("Loading the article feed...");
+  const feedRequest = useRef<AbortController | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [fetchingLive, setFetchingLive] = useState(false);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
-  const [totalCount, setTotalCount] = useState(3000);
 
   // Filters & Localization
   const [selectedCategory, setSelectedCategory] = useState("All");
@@ -200,6 +201,12 @@ export default function Home() {
   };
 
   const fetchData = useCallback(async () => {
+    feedRequest.current?.abort();
+    const request = new AbortController();
+    feedRequest.current = request;
+    const options = { signal: request.signal };
+    let feedLoaded = false;
+
     try {
       setRefreshing(true);
       const params = new URLSearchParams({
@@ -210,23 +217,25 @@ export default function Home() {
         search: searchQuery,
       });
 
-      const newsRes = await fetch(`${API_URL}/api/news?${params.toString()}`);
-      if (newsRes.ok) {
-        const newsData = await newsRes.json();
-        if (newsData.News && newsData.News.length > 0) {
-          setNews(newsData.News);
-          setTotalPages(newsData.totalPages || 1);
-          setTotalCount(newsData.total || 0);
-        }
-      }
+      const newsRes = await fetch(`${API_URL}/api/news?${params.toString()}`, options);
+      if (!newsRes.ok) throw new Error("Article feed unavailable");
+      const newsData = await newsRes.json();
+      if (request.signal.aborted) return;
+      if (!Array.isArray(newsData.News)) throw new Error("Invalid feed response");
 
-      const metricsRes = await fetch(`${API_URL}/api/metrics`);
+      feedLoaded = true;
+      setNews(newsData.News);
+      setTotalPages(newsData.totalPages || 1);
+      const mode = API_URL ? "Flask feed" : "Bundled article archive";
+      setFeedStatus(`${mode} | Loaded at ${new Date().toLocaleTimeString()}`);
+
+      const metricsRes = await fetch(`${API_URL}/api/metrics`, options);
       if (metricsRes.ok) {
         const metricsData = await metricsRes.json();
         setMetrics(metricsData);
       }
 
-      const alertsRes = await fetch(`${API_URL}/api/alerts?limit=25`);
+      const alertsRes = await fetch(`${API_URL}/api/alerts?limit=25`, options);
       if (alertsRes.ok) {
         const alertsData = await alertsRes.json();
         if (alertsData.alerts && alertsData.alerts.length > 0) {
@@ -234,7 +243,7 @@ export default function Home() {
         }
       }
 
-      const vidRes = await fetch(`${API_URL}/api/video-news`);
+      const vidRes = await fetch(`${API_URL}/api/video-news`, options);
       if (vidRes.ok) {
         const vidData = await vidRes.json();
         if (vidData.videos && vidData.videos.length > 0) {
@@ -242,15 +251,17 @@ export default function Home() {
         }
       }
     } catch {
-      // Graceful offline fallback
+      if (!request.signal.aborted && !feedLoaded) {
+        setFeedStatus("Refresh failed. Showing the last available articles or bundled examples.");
+      }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (!request.signal.aborted) setRefreshing(false);
     }
   }, [page, selectedCategory, selectedSentiment, searchQuery]);
 
   useEffect(() => {
     fetchData();
+    return () => feedRequest.current?.abort();
   }, [fetchData]);
 
   const handleFetchLiveNews = async () => {
@@ -260,17 +271,24 @@ export default function Home() {
       if (res.ok) {
         const data = await res.json();
         if (data.articles && data.articles.length > 0) {
-          setNews((prev) => [...data.articles, ...prev]);
+          setNews((prev) => {
+            const byUrl = new Map<string, ArticleItem>();
+            for (const article of [...data.articles, ...prev]) {
+              if (!byUrl.has(article.URL)) byUrl.set(article.URL, article);
+            }
+            return Array.from(byUrl.values());
+          });
+          setFeedStatus(`RSS pulled at ${new Date().toLocaleTimeString()} · Includes bundled archive`);
           showToast(`Ingested ${data.articles.length} breaking live RSS articles!`);
         } else {
           showToast(data.message || "Fetched live breaking news articles.");
           fetchData();
         }
       } else {
-        showToast("Live RSS feed queried and merged into news stream.");
+        showToast("Could not pull live RSS. Please try again.");
       }
     } catch {
-      showToast("Live news check completed.");
+      showToast("Could not pull live RSS. Please try again.");
     } finally {
       setFetchingLive(false);
     }
@@ -294,20 +312,30 @@ export default function Home() {
       });
   };
 
+  const toggleBriefStory = (article: ArticleItem) => {
+    setBriefStories((current) =>
+      current.some((story) => story.URL === article.URL)
+        ? current.filter((story) => story.URL !== article.URL)
+        : [...current, article]
+    );
+  };
+
   const handleExportBrief = () => {
-    const briefData = {
-      generatedAt: new Date().toISOString(),
-      system: "Spectrum Intelligence System",
-      language: selectedLanguage,
-      metrics: metrics,
-      topCriticalAlerts: alerts.slice(0, 5),
-    };
-    const blob = new Blob([JSON.stringify(briefData, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `Spectrum_Intelligence_Brief_${new Date().toISOString().split("T")[0]}.json`;
-    a.click();
+    const generatedAt = new Date().toISOString();
+    const stories = briefStories.map((story, index) => [
+      `${index + 1}. ${story.Title}`,
+      `Source: ${story.Source} · Feed date: ${story.PublishedAt || "Unknown"}`,
+      `Sector: ${story.Category} · Sentiment: ${story.Sentiment}`,
+      story.URL,
+      story.Body,
+    ].join("\n"));
+    const brief = ["Spectrum media brief", `Generated ${generatedAt}`, ...stories].join("\n\n");
+    const url = URL.createObjectURL(new Blob([brief], { type: "text/plain;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `spectrum-brief-${generatedAt.slice(0, 10)}.txt`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast(t.briefDownloadedToast);
   };
 
@@ -317,7 +345,7 @@ export default function Home() {
         <title>Spectrum • Media Intelligence & Sentiment Engine</title>
         <meta
           name="description"
-          content="Autonomous crawling, categorization, and natural language sentiment analysis platform"
+          content="Find news by topic and sentiment, then export a source-linked brief."
         />
         <link rel="icon" href="/favicon.ico" />
       </Head>
@@ -390,10 +418,11 @@ export default function Home() {
 
                   <button
                     onClick={handleExportBrief}
-                    className="eleven-pill-btn h-14 px-7 text-[15px] font-bold"
+                    disabled={briefStories.length === 0}
+                    className="eleven-pill-btn h-14 px-7 text-[15px] font-bold disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <FileDown className="w-4 h-4 mr-2" />
-                    <span>{t.exportBrief}</span>
+                    <span>{t.exportBrief} ({briefStories.length})</span>
                   </button>
                 </div>
               </div>
@@ -462,10 +491,28 @@ export default function Home() {
               </div>
             </div>
 
-            {/* News Cards Grid */}
-            {loading ? (
-              <div className="text-center py-24 text-[#111111] text-xl font-bold">Refreshing stream...</div>
-            ) : news.length === 0 ? (
+            <p role="status" className="text-sm text-neutral-700">{feedStatus}</p>
+            {briefStories.length > 0 && (
+              <section className="eleven-card p-6" aria-label="Brief selection">
+                <h2 className="font-bold">Selected for the brief</h2>
+                <ul className="mt-2 space-y-2">
+                  {briefStories.map((story) => (
+                    <li key={story.URL} className="flex items-baseline gap-3 text-sm">
+                      <button
+                        type="button"
+                        className="underline"
+                        aria-label={`Remove ${story.Title} from brief`}
+                        onClick={() => toggleBriefStory(story)}
+                      >
+                        Remove
+                      </button>
+                      <span>{story.Title}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {news.length === 0 ? (
               <div className="eleven-card p-20 text-center text-[#222222]">
                 <AlertCircle className="w-12 h-12 mx-auto text-[#000000] mb-4" />
                 <p className="text-2xl font-bold text-[#000000]">{t.noArticlesFound}</p>
@@ -473,13 +520,23 @@ export default function Home() {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-8">
                 {news.map((item) => (
-                  <ArticleCard
-                    key={item.id}
-                    article={item}
-                    onOpenRebuttal={(a) => setRebuttalArticle(a)}
-                    onDispatchAlert={handleDispatchAlert}
-                    selectedLanguage={selectedLanguage}
-                  />
+                  <div key={item.id} className="flex flex-col gap-2">
+                    <label className="flex items-center gap-2 px-2 text-sm font-semibold">
+                      <input
+                        type="checkbox"
+                        aria-label={`Include ${item.Title} in brief`}
+                        checked={briefStories.some((story) => story.URL === item.URL)}
+                        onChange={() => toggleBriefStory(item)}
+                      />
+                      Include in brief
+                    </label>
+                    <ArticleCard
+                      article={item}
+                      onOpenRebuttal={(a) => setRebuttalArticle(a)}
+                      onDispatchAlert={handleDispatchAlert}
+                      selectedLanguage={selectedLanguage}
+                    />
+                  </div>
                 ))}
               </div>
             )}
